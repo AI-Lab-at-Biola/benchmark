@@ -1,7 +1,7 @@
 """Math track: maximizing stable matchings.
 
-The prompt is docs/math/math_<MATH_PROMPT_VERSION>.md, filled in with str.format.
-Settings come from MATH_* in .env; a run's [run.settings] in runs.toml overrides them.
+The prompt is docs/math/math_<prompt_version>.md, filled in with str.format.
+Settings come from [benchmarks.math] in runs.toml; a run's [run.settings] overrides them.
 """
 
 import itertools
@@ -11,16 +11,17 @@ from pathlib import Path
 
 from report import fenced
 
+NAME = "math"
 PROMPT_DIR = Path(__file__).resolve().parent.parent / "docs" / "math"
 
 SETTINGS = {
-    "prompt_version": ("MATH_PROMPT_VERSION", str),
-    "order": ("MATH_ORDER", int),
-    "target": ("MATH_TARGET", int),
-    "previous_best": ("MATH_PREVIOUS_BEST", int),
-    "wall_clock_min": ("MATH_WALL_CLOCK_MIN", float),
-    "max_output_tokens": ("MATH_MAX_OUTPUT_TOKENS", int),
-    "max_tool_calls": ("MATH_MAX_TOOL_CALLS", int),
+    "prompt_version": str,
+    "order": int,
+    "target": int,
+    "previous_best": int,
+    "wall_clock_min": float,
+    "max_output_tokens": int,
+    "max_tool_calls": int,
 }
 
 # Section 10: phrases that suggest the model recalled the paper.

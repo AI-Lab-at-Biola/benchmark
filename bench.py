@@ -4,7 +4,7 @@
     uv run bench.py --runs other.toml
     uv run bench.py --check             # validate runs.toml and .env, call no API
 
-API keys and benchmark settings come from .env (or the environment); runs.toml picks the models.
+API keys come from .env (or the environment); everything else comes from runs.toml.
 Each run writes out/<benchmark>/<model>/<datetime>_<model>[_r<n>]/run.json and run.md.
 """
 

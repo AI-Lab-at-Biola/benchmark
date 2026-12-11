@@ -9,6 +9,17 @@ from runs import RunsError, load_runs, run_label
 
 HERE = Path(__file__).resolve().parent
 
+MATH_DEFAULTS = """
+[benchmarks.math]
+prompt_version = "v2"
+order = 7
+target = 81
+previous_best = 71
+wall_clock_min = 15
+max_output_tokens = 400_000
+max_tool_calls = 150
+"""
+
 
 def example_env():
     env = dotenv_values(HERE / ".env.example")
@@ -17,15 +28,15 @@ def example_env():
 
 
 class LoadRunsTests(unittest.TestCase):
-    def load(self, text, env=None):
+    def load(self, text, env=None, defaults=MATH_DEFAULTS):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "runs.toml"
-            path.write_text(text)
+            path.write_text(defaults + text)
             return load_runs(path, example_env() if env is None else env)
 
-    def assertProblems(self, text, *fragments, env=None):
+    def assertProblems(self, text, *fragments, env=None, defaults=MATH_DEFAULTS):
         with self.assertRaises(RunsError) as caught:
-            self.load(text, env)
+            self.load(text, env, defaults)
         for fragment in fragments:
             self.assertIn(fragment, str(caught.exception))
 
@@ -104,10 +115,9 @@ class LoadRunsTests(unittest.TestCase):
             "run 3: unknown settings budget",
         )
 
-    def test_missing_api_key_and_env_settings(self):
+    def test_missing_api_key_and_shared_setting(self):
         env = example_env()
         env["ANTHROPIC_API_KEY"] = ""
-        del env["MATH_TARGET"]
         self.assertProblems(
             """
             [[run]]
@@ -123,8 +133,31 @@ class LoadRunsTests(unittest.TestCase):
             effort = "max"
             """,
             "run 1: ANTHROPIC_API_KEY is missing",
-            "run 2: MATH_TARGET is missing",
+            "run 2: target is not set in [benchmarks.math]",
             env=env,
+            defaults=MATH_DEFAULTS.replace("target = 81\n", ""),
+        )
+
+    def test_unknown_benchmark_tables_and_settings(self):
+        self.assertProblems(
+            """
+            budget = 3
+            [benchmarks.theology]
+            order = 7
+
+            [[run]]
+            benchmark = "math"
+            provider = "openai"
+            model = "gpt-6.2-sol"
+            effort = "max"
+            """,
+            "[benchmarks.theology]: no benchmark named 'theology'",
+            "[benchmarks.math]: unknown settings budget",
+        )
+
+    def test_env_holds_only_secrets(self):
+        self.assertEqual(
+            set(example_env()), {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
         )
 
     def test_unknown_prompt_version(self):
@@ -144,6 +177,10 @@ class LoadRunsTests(unittest.TestCase):
     def test_empty_and_malformed_files(self):
         self.assertProblems("", "no [[run]] entries")
         self.assertProblems("[[run]\n", "runs.toml")
+        self.assertProblems(
+            '[[run]]\nbenchmark = "math"', "benchmarks must be tables",
+            defaults="benchmarks = 3\n",
+        )
 
 
 class MathPromptTests(unittest.TestCase):

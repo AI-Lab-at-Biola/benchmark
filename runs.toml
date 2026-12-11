@@ -1,4 +1,16 @@
-# Which models run when you run the benchmark. Every [[run]] starts at the same time.
+# What runs when you run the benchmark. API keys stay in .env; everything else is here.
+
+# Settings shared by every math run. The prompt is docs/math/math_<prompt_version>.md.
+[benchmarks.math]
+prompt_version = "v2"
+order = 7
+target = 81
+previous_best = 71
+wall_clock_min = 15
+max_output_tokens = 400_000
+max_tool_calls = 150
+
+# Each [[run]] is one model; every run starts at the same time.
 #
 #   benchmark  which benchmark to run ("math")
 #   provider   "openai" or "anthropic"; its API key must be in .env
@@ -6,12 +18,10 @@
 #   effort     reasoning effort sent to the provider
 #   repeats    optional, default 1: independent runs of this same entry
 #
-# Benchmark settings (MATH_* in .env) apply to every run. To change one for a single run,
-# add a [run.settings] table under that [[run]], using the lowercase name without MATH_:
+# To change a setting for a single run, add a [run.settings] table under that [[run]]:
 #
 #   [run.settings]
 #   wall_clock_min = 30
-#   order = 8
 
 [[run]]
 benchmark = "math"

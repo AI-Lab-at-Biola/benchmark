@@ -1,7 +1,8 @@
-"""runs.toml: which models run, on which benchmark, and how many times.
+"""runs.toml: benchmark settings, and which models run on which benchmark, how many times.
 
-Each [[run]] names benchmark, provider, model and effort, plus optional repeats (default 1)
-and a [run.settings] table that overrides that benchmark's .env settings for this run only.
+[benchmarks.<name>] holds the settings every run of that benchmark shares. Each [[run]] names
+benchmark, provider, model and effort, plus optional repeats (default 1) and a [run.settings]
+table that overrides the benchmark's settings for this run only. .env holds only API keys.
 load_runs expands repeats and returns one config dict per run, the shape model_calls expects.
 """
 
@@ -18,10 +19,8 @@ class RunsError(Exception):
     """runs.toml or .env can't produce a valid set of runs; the message lists every problem."""
 
 
-def parse_setting(kind, value, from_env):
-    """Convert one setting to its type. .env values are strings; TOML values are already typed."""
-    if from_env:
-        return kind(value.strip())
+def parse_setting(kind, value):
+    """Check one TOML value against its setting's type; ints are accepted for floats."""
     if kind is float and isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
     if isinstance(value, kind) and not isinstance(value, bool):
@@ -29,25 +28,31 @@ def parse_setting(kind, value, from_env):
     raise ValueError(f"expected {kind.__name__}, got {value!r}")
 
 
-def resolve_settings(benchmark, env, overrides):
-    """The benchmark's settings from .env with overrides applied, and any problems."""
+def unknown_settings(benchmark, names):
+    unknown = sorted(set(names) - set(benchmark.SETTINGS))
+    if not unknown:
+        return []
+    known = ", ".join(benchmark.SETTINGS)
+    return [f"unknown settings {', '.join(unknown)} (known: {known})"]
+
+
+def resolve_settings(benchmark, defaults, overrides):
+    """The benchmark's [benchmarks.<name>] settings with a run's overrides applied,
+    and any problems with the result."""
     settings, problems = {}, []
-    for name, (env_var, kind) in benchmark.SETTINGS.items():
+    for name, kind in benchmark.SETTINGS.items():
         if name in overrides:
-            raw, from_env, source = overrides[name], False, f"settings.{name}"
-        elif env.get(env_var, "").strip():
-            raw, from_env, source = env[env_var], True, env_var
+            raw, source = overrides[name], f"settings.{name}"
+        elif name in defaults:
+            raw, source = defaults[name], name
         else:
-            problems.append(f"{env_var} is missing from .env")
+            problems.append(f"{name} is not set in [benchmarks.{benchmark.NAME}]")
             continue
         try:
-            settings[name] = parse_setting(kind, raw, from_env)
+            settings[name] = parse_setting(kind, raw)
         except ValueError as error:
             problems.append(f"{source}: {error}")
-    unknown = sorted(set(overrides) - set(benchmark.SETTINGS))
-    if unknown:
-        known = ", ".join(benchmark.SETTINGS)
-        problems.append(f"unknown settings {', '.join(unknown)} (known: {known})")
+    problems += unknown_settings(benchmark, overrides)
     if not problems:
         problems += benchmark.check_settings(settings)
     return settings, problems
@@ -89,8 +94,21 @@ def load_runs(path, env):
     entries = document.get("run")
     if not isinstance(entries, list) or not entries:
         raise RunsError(f"{path} has no [[run]] entries")
-    extra = sorted(set(document) - {"run"})
+    extra = sorted(set(document) - {"run", "benchmarks"})
     problems = [f"unknown top-level keys {', '.join(extra)}"] if extra else []
+    defaults = document.get("benchmarks", {})
+    if not isinstance(defaults, dict) or not all(
+        isinstance(table, dict) for table in defaults.values()
+    ):
+        raise RunsError(f"{path}: benchmarks must be tables like [benchmarks.math]")
+    for name in sorted(set(defaults) - set(BENCHMARKS)):
+        problems.append(f"[benchmarks.{name}]: no benchmark named {name!r}")
+    for name, table in defaults.items():
+        if name in BENCHMARKS:
+            problems += [
+                f"[benchmarks.{name}]: {p}"
+                for p in unknown_settings(BENCHMARKS[name], table)
+            ]
 
     runs = []
     for number, entry in enumerate(entries, start=1):
@@ -98,7 +116,9 @@ def load_runs(path, env):
         if not entry_problems:
             overrides = entry.get("settings", {})
             benchmark = BENCHMARKS[entry["benchmark"]]
-            settings, entry_problems = resolve_settings(benchmark, env, overrides)
+            settings, entry_problems = resolve_settings(
+                benchmark, defaults.get(benchmark.NAME, {}), overrides
+            )
         if entry_problems:
             problems += [f"run {number}: {p}" for p in entry_problems]
             continue
