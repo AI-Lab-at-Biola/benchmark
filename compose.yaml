@@ -1,0 +1,10 @@
+services:
+  benchmark:
+    build: .
+    image: ai-lab-benchmark
+    env_file: .env
+    # Write results as the host user, not root. Set HOST_UID/HOST_GID if yours aren't 1000.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ./runs.toml:/app/runs.toml:ro
+      - ./out:/app/out

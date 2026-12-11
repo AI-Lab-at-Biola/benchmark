@@ -1,0 +1,33 @@
+# Which models run when you run the benchmark. Every [[run]] starts at the same time.
+#
+#   benchmark  which benchmark to run ("math")
+#   provider   "openai" or "anthropic"; its API key must be in .env
+#   model      model id sent to the provider
+#   effort     reasoning effort sent to the provider
+#   repeats    optional, default 1: independent runs of this same entry
+#
+# Benchmark settings (MATH_* in .env) apply to every run. To change one for a single run,
+# add a [run.settings] table under that [[run]], using the lowercase name without MATH_:
+#
+#   [run.settings]
+#   wall_clock_min = 30
+#   order = 8
+
+[[run]]
+benchmark = "math"
+provider = "openai"
+model = "gpt-6.2-sol"
+effort = "max"
+
+[[run]]
+benchmark = "math"
+provider = "openai"
+model = "gpt-6.2-astra"
+effort = "max"
+
+# [[run]]
+# benchmark = "math"
+# provider = "anthropic"
+# model = "claude-opus-5-5"
+# effort = "max"
+# repeats = 2
