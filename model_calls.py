@@ -1,10 +1,11 @@
-"""Model calls for the math track: one run loop per provider, each returning the same run record.
+"""Model calls for every benchmark: one run loop per provider, each returning the same run record.
 
 run_model drives Claude through the Messages API with Anthropic's code execution tool.
 run_openai drives OpenAI models through the Responses API with OpenAI's code interpreter.
 """
 
 import asyncio
+import contextvars
 import threading
 import time
 
@@ -17,6 +18,8 @@ OPENAI_CODE_TOOL = {
     "type": "code_interpreter",
     "container": {"type": "auto", "network_policy": {"type": "disabled"}},
 }
+# Names the run in progress lines; each parallel run sets it in its own asyncio task.
+current_run_label = contextvars.ContextVar("current_run_label", default="")
 API_KEY_VARS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 MAX_TOKENS_PER_RESPONSE = 64000  # same per-response cap for both providers
 STREAM_RESUMES = 5  # reconnects to a dropped OpenAI stream before the run gives up
@@ -58,7 +61,9 @@ def status(started, message, usage=None):
         )
         if usage.get("incomplete"):
             message += " (usage incomplete)"
-    print(f"[{elapsed}] {message}", flush=True)
+    label = current_run_label.get()
+    prefix = f"[{elapsed}] [{label}]" if label else f"[{elapsed}]"
+    print(f"{prefix} {message}", flush=True)
 
 
 def heartbeat(
@@ -111,9 +116,10 @@ async def claude_run(client, config, prompt):
     activity = {"last": started}  # when the stream last delivered anything
     in_flight = {"input": 0, "chars": 0}  # the response currently streaming
     finished = threading.Event()
+    # The heartbeat thread runs in a copy of this task's context so it keeps the run label.
     threading.Thread(
-        target=heartbeat,
-        args=(started, activity, finished, lambda: live_usage(usage, in_flight)),
+        target=contextvars.copy_context().run,
+        args=(heartbeat, started, activity, finished, lambda: live_usage(usage, in_flight)),
         daemon=True,
     ).start()
     status(started, f"run started · {config['model']} · effort {config['effort']}")
@@ -340,8 +346,8 @@ async def openai_run(client, config, prompt):
     displayed_usage = usage
     finished = threading.Event()
     threading.Thread(
-        target=heartbeat,
-        args=(started, activity, finished, lambda: displayed_usage),
+        target=contextvars.copy_context().run,
+        args=(heartbeat, started, activity, finished, lambda: displayed_usage),
         kwargs={"report_active": True},
         daemon=True,
     ).start()
