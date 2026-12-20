@@ -1,8 +1,8 @@
 """Run every [[run]] in runs.toml, all in parallel.
 
-    uv run bench.py                     # runs.toml next to this file
-    uv run bench.py --runs other.toml
-    uv run bench.py --check             # validate runs.toml and .env, call no API
+    uv run bench                        # runs.toml in the repo root
+    uv run bench --runs other.toml
+    uv run bench --check                # validate runs.toml and .env, call no API
 
 API keys come from .env (or the environment); everything else comes from runs.toml.
 Each run writes out/<benchmark>/<model>/<datetime>_<model>[_r<n>]/run.json and run.md.
@@ -21,19 +21,19 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-import report
-from benchmarks import BENCHMARKS
-from model_calls import (
+from benchmark import report
+from benchmark.benchmarks import BENCHMARKS
+from benchmark.model_calls import (
     CODE_EXECUTION_TOOL,
     OPENAI_CODE_TOOL,
     current_run_label,
     run_model_async,
     run_openai_async,
 )
-from runs import RunsError, load_runs, run_label
+from benchmark.runs import RunsError, load_runs, run_label
 
-HERE = Path(__file__).resolve().parent
-OUTPUT_DIR = HERE / "out"
+ROOT = Path(__file__).resolve().parents[2]  # the repo: runs.toml, .env, out/
+OUTPUT_DIR = ROOT / "out"
 
 
 def run_dir(started, config):
@@ -113,7 +113,7 @@ async def execute_all(configs, out_dirs, started):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the benchmarks in runs.toml.")
     parser.add_argument(
-        "--runs", type=Path, default=HERE / "runs.toml", help="runs file to use"
+        "--runs", type=Path, default=ROOT / "runs.toml", help="runs file to use"
     )
     parser.add_argument(
         "--check",
@@ -122,7 +122,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    load_dotenv(HERE / ".env")
+    load_dotenv(ROOT / ".env")
     try:
         configs = load_runs(args.runs, os.environ)
     except RunsError as error:

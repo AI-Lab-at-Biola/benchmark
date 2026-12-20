@@ -4,10 +4,10 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from benchmarks import math
-from runs import RunsError, load_runs, run_label
+from benchmark.benchmarks import math
+from benchmark.runs import RunsError, load_runs, run_label
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 MATH_DEFAULTS = """
 [benchmarks.math]
@@ -22,7 +22,7 @@ max_tool_calls = 150
 
 
 def example_env():
-    env = dotenv_values(HERE / ".env.example")
+    env = dotenv_values(ROOT / ".env.example")
     env.update(OPENAI_API_KEY="test-key", ANTHROPIC_API_KEY="test-key")
     return env
 
@@ -41,7 +41,7 @@ class LoadRunsTests(unittest.TestCase):
             self.assertIn(fragment, str(caught.exception))
 
     def test_committed_runs_file_loads_with_example_env(self):
-        runs = load_runs(HERE / "runs.toml", example_env())
+        runs = load_runs(ROOT / "runs.toml", example_env())
         self.assertTrue(runs)
         for config in runs:
             self.assertEqual(config["benchmark"], "math")
@@ -188,7 +188,7 @@ class MathPromptTests(unittest.TestCase):
         for path in sorted(math.PROMPT_DIR.glob("math_v*.md")):
             version = path.stem.removeprefix("math_")
             with self.subTest(version=version):
-                runs = load_runs(HERE / "runs.toml", example_env())
+                runs = load_runs(ROOT / "runs.toml", example_env())
                 prompt = math.build_prompt({**runs[0], "prompt_version": version})
                 self.assertIn("An order-7 stable marriage instance", prompt)
                 self.assertIn("indexed 0..6", prompt)

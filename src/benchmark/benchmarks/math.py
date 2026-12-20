@@ -9,10 +9,10 @@ import json
 import re
 from pathlib import Path
 
-from report import fenced
+from benchmark.report import fenced
 
 NAME = "math"
-PROMPT_DIR = Path(__file__).resolve().parent.parent / "docs" / "math"
+PROMPT_DIR = Path(__file__).resolve().parents[3] / "docs" / "math"
 
 SETTINGS = {
     "prompt_version": str,

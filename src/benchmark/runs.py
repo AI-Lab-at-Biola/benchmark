@@ -8,8 +8,8 @@ load_runs expands repeats and returns one config dict per run, the shape model_c
 
 import tomllib
 
-from benchmarks import BENCHMARKS
-from model_calls import API_KEY_VARS
+from benchmark.benchmarks import BENCHMARKS
+from benchmark.model_calls import API_KEY_VARS
 
 RUN_KEYS = {"benchmark", "provider", "model", "effort", "repeats", "settings"}
 REQUIRED_RUN_KEYS = ("benchmark", "provider", "model", "effort")

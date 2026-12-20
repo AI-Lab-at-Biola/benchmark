@@ -13,6 +13,6 @@ Each benchmark module provides:
                                 its parts of run.md and the console summary
 """
 
-from benchmarks import math
+from benchmark.benchmarks import math
 
 BENCHMARKS = {"math": math}

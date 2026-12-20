@@ -17,13 +17,13 @@ Add your API keys to `.env`. That's all `.env` holds.
 ## Run
 
 ```bash
-uv run bench.py            # every run in runs.toml
-uv run bench.py --check    # validate runs.toml and .env without calling any API
+uv run bench            # every run in runs.toml
+uv run bench --check    # validate runs.toml and .env without calling any API
 ```
 
 Results go to `out/<benchmark>/<model>/<datetime>_<model>/` as `run.json` and `run.md` (`_r<n>` is appended for repeats).
 
-Tests: `uv run python -m unittest`
+Tests: `uv run python -m unittest discover tests`
 
 ## Server
 
@@ -51,7 +51,9 @@ To pull results back for analysis: `rsync -a <server>:/path/to/benchmark/out/ ou
 
 ## Layout
 
-- `bench.py` runs everything in `runs.toml` and writes the results.
+Code is in `src/benchmark/`, tests in `tests/`. Prompts stay in `docs/`; `runs.toml`, `.env` and `out/` stay in the repo root.
+
+- `bench.py` runs everything in `runs.toml` and writes the results (the `bench` command).
 - `runs.py` loads and validates `runs.toml`, and checks that `.env` has the API keys the runs need.
 - `benchmarks/math.py` holds the math benchmark's settings, prompt, scoring, and report sections. Its prompt text is in `docs/math/math_<version>.md`.
 - `model_calls.py` runs one model on Anthropic or OpenAI.

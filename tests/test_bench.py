@@ -8,9 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import bench
-import model_calls
-from runs import load_runs
+from benchmark import bench
+from benchmark import model_calls
+from benchmark.runs import load_runs
 from test_runs import example_env
 
 STARTED = datetime(2026, 11, 17, 12, 30, 45).astimezone()
@@ -64,7 +64,7 @@ class RunDirTests(unittest.TestCase):
 
 class ParallelRunTests(unittest.TestCase):
     def test_runs_in_parallel_and_one_crash_spares_the_rest(self):
-        configs = load_runs(bench.HERE / "runs.toml", example_env())[:1]
+        configs = load_runs(bench.ROOT / "runs.toml", example_env())[:1]
         configs = [
             {**configs[0], "order": 3, "target": 2},
             {**configs[0], "model": "other-model", "order": 3, "target": 2},
@@ -127,7 +127,7 @@ class CheckTests(unittest.TestCase):
     def test_check_lists_runs_without_calling_apis(self):
         out = io.StringIO()
         with patch.dict("os.environ", example_env(), clear=True), patch(
-            "bench.load_dotenv"
+            "benchmark.bench.load_dotenv"
         ), patch.object(bench, "execute_all") as execute_all, contextlib.redirect_stdout(
             out
         ):
