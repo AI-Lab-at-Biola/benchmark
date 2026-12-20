@@ -25,21 +25,29 @@ Results go to `out/<benchmark>/<model>/<datetime>_<model>/` as `run.json` and `r
 
 Tests: `uv run python -m unittest`
 
-## Docker
+## Server
+
+The server needs `git` and `uv`; `uv` installs the pinned Python and dependencies from `uv.lock`.
 
 ```bash
-mkdir -p out               # must exist before the first run so it isn't created as root
-docker compose build
-docker compose run --rm benchmark            # or: ... benchmark --check
+git clone <repo-url> benchmark && cd benchmark
+git checkout <tag>                        # pin the code for the whole measurement window
+uv sync --locked
+cp .env.example .env && chmod 600 .env    # then add the API keys
+uv run bench --check
 ```
 
-The API keys in `.env` are passed in as environment variables. `runs.toml` and `out/` are mounted from the host, so editing `runs.toml` doesn't need a rebuild. Prompt or code changes do. Results are written as uid/gid 1000. Set `HOST_UID`/`HOST_GID` to match your user if it's different.
+Keep the code fixed while measuring: a change to the prompts or `model_calls.py` mid-window makes later runs incomparable with earlier ones. Update between windows only (`git fetch && git checkout <new-tag> && uv sync --locked`).
 
-To run on a schedule, call the same command from cron:
+Runs take up to the wall-clock budget, so a schedule must not start one while another is still going. `flock -n` skips the new run instead:
 
 ```cron
-0 3 * * * cd /path/to/benchmark && docker compose run --rm benchmark >> out/cron.log 2>&1
+0 3 * * * cd /path/to/benchmark && flock -n /tmp/benchmark.lock uv run bench >> out/cron.log 2>&1
 ```
+
+Cron runs with a minimal `PATH`; if it can't find `uv`, use its full path (`which uv`).
+
+To pull results back for analysis: `rsync -a <server>:/path/to/benchmark/out/ out/`
 
 ## Layout
 
