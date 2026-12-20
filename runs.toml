@@ -3,10 +3,10 @@
 # Settings shared by every math run. The prompt is docs/math/math_<prompt_version>.md.
 [benchmarks.math]
 prompt_version = "v2"
-order = 7
-target = 81
-previous_best = 71
-wall_clock_min = 15
+order = 11
+target = 1790
+previous_best = 1690
+wall_clock_min = 30
 max_output_tokens = 400_000
 max_tool_calls = 150
 
@@ -27,13 +27,20 @@ max_tool_calls = 150
 benchmark = "math"
 provider = "openai"
 model = "gpt-6.2-sol"
-effort = "max"
+effort = "high"
 
 [[run]]
 benchmark = "math"
 provider = "openai"
-model = "gpt-6.2-astra"
-effort = "max"
+model = "gpt-6.3-astra"
+effort = "high"
+
+[[run]]
+benchmark = "math"
+provider = "anthropic"
+model = "claude-fable-5-2"
+effort = "high"
+
 
 # [[run]]
 # benchmark = "math"
