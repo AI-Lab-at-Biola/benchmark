@@ -20,11 +20,32 @@ max_output_tokens = 400_000
 max_tool_calls = 150
 """
 
+# A fixed runs file for tests, so editing the real runs.toml never breaks them.
+SAMPLE_RUNS = MATH_DEFAULTS + """
+[[run]]
+benchmark = "math"
+provider = "openai"
+model = "gpt-6.2-sol"
+effort = "max"
+"""
+
 
 def example_env():
     env = dotenv_values(ROOT / ".env.example")
     env.update(OPENAI_API_KEY="test-key", ANTHROPIC_API_KEY="test-key")
     return env
+
+
+def write_sample_runs(directory):
+    """SAMPLE_RUNS written to directory/runs.toml; returns the path."""
+    path = Path(directory) / "runs.toml"
+    path.write_text(SAMPLE_RUNS)
+    return path
+
+
+def load_sample_runs():
+    with tempfile.TemporaryDirectory() as root:
+        return load_runs(write_sample_runs(root), example_env())
 
 
 class LoadRunsTests(unittest.TestCase):
@@ -40,14 +61,16 @@ class LoadRunsTests(unittest.TestCase):
         for fragment in fragments:
             self.assertIn(fragment, str(caught.exception))
 
-    def test_committed_runs_file_loads_with_example_env(self):
-        runs = load_runs(ROOT / "runs.toml", example_env())
-        self.assertTrue(runs)
-        for config in runs:
-            self.assertEqual(config["benchmark"], "math")
-            self.assertEqual(config["order"], 7)
-            self.assertEqual(config["wall_clock_min"], 15.0)
-            self.assertEqual(config["overrides"], {})
+    def test_committed_runs_file_is_valid(self):
+        # Only that it loads: its models and settings are meant to change.
+        self.assertTrue(load_runs(ROOT / "runs.toml", example_env()))
+
+    def test_sample_runs_file_loads(self):
+        (config,) = load_sample_runs()
+        self.assertEqual(config["benchmark"], "math")
+        self.assertEqual(config["order"], 7)
+        self.assertEqual(config["wall_clock_min"], 15.0)
+        self.assertEqual(config["overrides"], {})
 
     def test_repeats_expand_and_settings_override_one_run(self):
         runs = self.load(
@@ -188,7 +211,7 @@ class MathPromptTests(unittest.TestCase):
         for path in sorted(math.PROMPT_DIR.glob("math_v*.md")):
             version = path.stem.removeprefix("math_")
             with self.subTest(version=version):
-                runs = load_runs(ROOT / "runs.toml", example_env())
+                runs = load_sample_runs()
                 prompt = math.build_prompt({**runs[0], "prompt_version": version})
                 self.assertIn("An order-7 stable marriage instance", prompt)
                 self.assertIn("indexed 0..6", prompt)
