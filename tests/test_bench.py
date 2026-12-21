@@ -122,6 +122,26 @@ class ParallelRunTests(unittest.TestCase):
         self.assertIn("[m/max] labelled", labelled)
 
 
+class ColoredLabelTests(unittest.TestCase):
+    CONFIG = {"model": "m", "effort": "max", "repeat": 1, "repeats": 1}
+
+    def label(self, index, tty=True, env=None):
+        with patch.object(bench.sys.stdout, "isatty", return_value=tty), patch.dict(
+            "os.environ", env or {}, clear=True
+        ):
+            return bench.colored_label(self.CONFIG, index)
+
+    def test_each_run_gets_its_own_color_in_a_terminal(self):
+        first, second = self.label(0), self.label(1)
+        self.assertIn("m/max", first)
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.startswith("\033[") and first.endswith("\033[0m"))
+
+    def test_plain_when_piped_or_no_color(self):
+        self.assertEqual(self.label(0, tty=False), "m/max")
+        self.assertEqual(self.label(0, env={"NO_COLOR": "1"}), "m/max")
+
+
 class CheckTests(unittest.TestCase):
     def test_check_lists_runs_without_calling_apis(self):
         out = io.StringIO()

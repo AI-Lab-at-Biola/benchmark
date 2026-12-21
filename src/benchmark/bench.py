@@ -34,6 +34,18 @@ from benchmark.runs import RunsError, load_runs, run_label
 
 ROOT = Path(__file__).resolve().parents[2]  # the repo: runs.toml, .env, out/
 OUTPUT_DIR = ROOT / "out"
+# ANSI colors for run labels, given out in runs.toml order: cyan, magenta, yellow, green,
+# blue, then the bright variants.
+RUN_COLORS = ("36", "35", "33", "32", "34", "96", "95", "93", "92", "94")
+
+
+def colored_label(config, index):
+    """run_label in the index-th run color, or plain when stdout isn't a terminal
+    (cron logs, pipes) or NO_COLOR is set."""
+    label = run_label(config)
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return label
+    return f"\033[{RUN_COLORS[index % len(RUN_COLORS)]}m{label}\033[0m"
 
 
 def run_dir(started, config):
@@ -84,10 +96,10 @@ def write_results(config, prompt, run, out, started):
     return result
 
 
-async def execute(config, out, started):
+async def execute(config, out, started, label):
     """One run, start to finish. Returns (succeeded, summary line) and never raises,
-    so one run crashing leaves the others going."""
-    current_run_label.set(run_label(config))
+    so one run crashing leaves the others going. label names it in progress lines."""
+    current_run_label.set(label)
     benchmark = BENCHMARKS[config["benchmark"]]
     try:
         prompt = benchmark.build_prompt(config)
@@ -106,7 +118,10 @@ async def execute(config, out, started):
 
 async def execute_all(configs, out_dirs, started):
     return await asyncio.gather(
-        *(execute(c, out, started) for c, out in zip(configs, out_dirs))
+        *(
+            execute(c, out, started, colored_label(c, i))
+            for i, (c, out) in enumerate(zip(configs, out_dirs))
+        )
     )
 
 
@@ -129,10 +144,11 @@ def main(argv=None):
         sys.exit(str(error))
 
     print(f"{len(configs)} run(s):")
-    for config in configs:
+    for i, config in enumerate(configs):
         overrides = config["overrides"]
         note = f" · overrides {overrides}" if overrides else ""
-        print(f"  {config['benchmark']} · {config['provider']} · {run_label(config)}{note}")
+        label = colored_label(config, i)
+        print(f"  {config['benchmark']} · {config['provider']} · {label}{note}")
     if args.check:
         return
 
@@ -141,8 +157,8 @@ def main(argv=None):
     outcomes = asyncio.run(execute_all(configs, out_dirs, started))
 
     print("\nResults:")
-    for config, out, (_, line) in zip(configs, out_dirs, outcomes):
-        print(f"[{run_label(config)}] {line} · {out}")
+    for i, (config, out, (_, line)) in enumerate(zip(configs, out_dirs, outcomes)):
+        print(f"[{colored_label(config, i)}] {line} · {out}")
     if not all(succeeded for succeeded, _ in outcomes):
         sys.exit(1)
 
