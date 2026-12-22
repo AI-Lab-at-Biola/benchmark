@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import httpx2
 import openai
 
-import model_calls
+from benchmark import model_calls
 
 
 def response_event(event_type, sequence):
@@ -51,14 +51,14 @@ class OpenAIDeadlineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.client.close)
         for target, options in (
-            ("model_calls.time", {"wraps": time}),
-            ("model_calls.asyncio.sleep", {"side_effect": self.advance}),
-            ("model_calls.status", {}),
+            ("benchmark.model_calls.time", {"wraps": time}),
+            ("benchmark.model_calls.asyncio.sleep", {"side_effect": self.advance}),
+            ("benchmark.model_calls.status", {}),
         ):
             patcher = patch(target, **options)
             mocked = patcher.start()
             self.addCleanup(patcher.stop)
-            if target == "model_calls.time":
+            if target == "benchmark.model_calls.time":
                 mocked.monotonic.side_effect = lambda: self.now
             if target.endswith("sleep"):
                 self.sleep = mocked
@@ -113,7 +113,7 @@ class OpenAIDeadlineTests(unittest.IsolatedAsyncioTestCase):
 
     async def run_model(self, deadline):
         finished = Mock()
-        with patch("model_calls.threading") as threads:
+        with patch("benchmark.model_calls.threading") as threads:
             threads.Event.return_value = finished
             result = await model_calls.openai_run(
                 self.client,
@@ -286,7 +286,7 @@ class OpenAIDeadlineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_limit_reports_stream_lost_without_final_sleep(self):
         self.actions = [[response_event("response.created", 0)], [], []]
-        with patch("model_calls.STREAM_RESUMES", 2):
+        with patch("benchmark.model_calls.STREAM_RESUMES", 2):
             with self.assertRaises(model_calls.StreamLost):
                 [e async for e in self.events(100)]
         self.assertEqual(len(self.requests), 3)
@@ -377,7 +377,7 @@ class OpenAIBlockedStreamTests(unittest.IsolatedAsyncioTestCase):
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
         ) as client:
             started = time.monotonic()
-            with patch("model_calls.threading") as threads, patch("model_calls.status"):
+            with patch("benchmark.model_calls.threading") as threads, patch("benchmark.model_calls.status"):
                 result = await asyncio.wait_for(
                     model_calls.openai_run(
                         client,
@@ -449,8 +449,8 @@ class OpenAISyncEntryTests(unittest.TestCase):
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
         )
         with (
-            patch("model_calls.openai.AsyncOpenAI", return_value=client),
-            patch("model_calls.status"),
+            patch("benchmark.model_calls.openai.AsyncOpenAI", return_value=client),
+            patch("benchmark.model_calls.status"),
         ):
             result = model_calls.run_openai(
                 {

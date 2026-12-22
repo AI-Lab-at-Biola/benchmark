@@ -1,28 +1,63 @@
 # benchmark
 
-This is the Biola AI LAB's independent LLM benchmark. Currently the benchmark gives an Anthropic or OpenAI model a code sandbox and asks it to find stable marriage instances with as many stable matchings as possible, then verifies and logs the result.
+This is the Biola AI LAB's independent LLM benchmark. Currently the benchmark gives Anthropic and OpenAI models a code sandbox and asks them to find stable marriage instances with as many stable matchings as possible, then verifies and logs the result.
 
 ## Setup
-
-Create a `.env` in the repo root:
 
 ```bash
 cp .env.example .env
 ```
 
-Add your API keys in the `.env` file.
+Add your API keys to `.env`. That's all `.env` holds.
+
+## Configure the runs
+
+`runs.toml` holds everything else. `[benchmarks.math]` sets what every math run shares: prompt version, order, target, previous best, and the budget (wall clock, output tokens, tool calls). Each `[[run]]` sets `benchmark`, `provider`, `model`, `effort`, and optionally `repeats`. A `[run.settings]` table under a run overrides the shared settings for that run only. All runs start in parallel. See the comments in `runs.toml`.
 
 ## Run
 
+```bash
+uv run bench            # every run in runs.toml
+uv run bench --check    # validate runs.toml and .env without calling any API
 ```
-uv run math_bench.py
+
+Results go to `out/<benchmark>/<model>/<datetime>_<model>/` as `run.json` and `run.md` (`_r<n>` is appended for repeats).
+
+Tests: `uv run python -m unittest discover tests`
+
+## Server
+
+The server needs `git` and `uv`; `uv` installs the pinned Python and dependencies from `uv.lock`.
+
+```bash
+git clone <repo-url> benchmark && cd benchmark
+git checkout <tag>                        # pin the code for the whole measurement window
+uv sync --locked
+cp .env.example .env && chmod 600 .env    # then add the API keys
+uv run bench --check
 ```
 
-Set `MATH_MODEL` to `gpt-6.2-sol` or `gpt-6.2-astra` with `MATH_PROVIDER=openai`. Both use the existing Responses API runner.
+Keep the code fixed while measuring: a change to the prompts or `model_calls.py` mid-window makes later runs incomparable with earlier ones. Update between windows only (`git fetch && git checkout <new-tag> && uv sync --locked`).
 
-Results go to `out/math/<model>/<datetime>_<model>/` as `run.json` and `run.md`.
+Runs take up to the wall-clock budget, so a schedule must not start one while another is still going. `flock -n` skips the new run instead:
 
-Tests: `uv run python -m unittest`
+```cron
+0 3 * * * cd /path/to/benchmark && flock -n /tmp/benchmark.lock uv run bench >> out/cron.log 2>&1
+```
+
+Cron runs with a minimal `PATH`; if it can't find `uv`, use its full path (`which uv`).
+
+To pull results back for analysis: `rsync -a <server>:/path/to/benchmark/out/ out/`
+
+## Layout
+
+Code is in `src/benchmark/`, tests in `tests/`. Prompts stay in `docs/`; `runs.toml`, `.env` and `out/` stay in the repo root.
+
+- `bench.py` runs everything in `runs.toml` and writes the results (the `bench` command).
+- `runs.py` loads and validates `runs.toml`, and checks that `.env` has the API keys the runs need.
+- `benchmarks/math.py` holds the math benchmark's settings, prompt, scoring, and report sections. Its prompt text is in `docs/math/math_<version>.md`.
+- `model_calls.py` runs one model on Anthropic or OpenAI.
+- `report.py` writes `run.md`.
 
 ## Roadmap
 
