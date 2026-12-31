@@ -7,3 +7,10 @@ dependencies = [
     "openai>=3.41.0",
     "python-dotenv>=1.2.4",
 ]
+
+[project.scripts]
+bench = "benchmark.bench:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"

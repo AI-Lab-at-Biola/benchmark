@@ -1,14 +1,16 @@
-"""Model calls for the math track: one run loop per provider, each returning the same run record.
+"""Model calls for every benchmark: one run loop per provider, each returning the same run record.
 
 run_model drives Claude through the Messages API with Anthropic's code execution tool.
 run_openai drives OpenAI models through the Responses API with OpenAI's code interpreter.
 """
 
 import asyncio
+import contextvars
 import threading
 import time
 
 import anthropic
+import httpx2
 import openai
 
 CODE_EXECUTION_TOOL = {"type": "code_execution_20260521", "name": "code_execution"}
@@ -17,6 +19,8 @@ OPENAI_CODE_TOOL = {
     "type": "code_interpreter",
     "container": {"type": "auto", "network_policy": {"type": "disabled"}},
 }
+# Names the run in progress lines; each parallel run sets it in its own asyncio task.
+current_run_label = contextvars.ContextVar("current_run_label", default="")
 API_KEY_VARS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 MAX_TOKENS_PER_RESPONSE = 64000  # same per-response cap for both providers
 STREAM_RESUMES = 5  # reconnects to a dropped OpenAI stream before the run gives up
@@ -58,7 +62,9 @@ def status(started, message, usage=None):
         )
         if usage.get("incomplete"):
             message += " (usage incomplete)"
-    print(f"[{elapsed}] {message}", flush=True)
+    label = current_run_label.get()
+    prefix = f"[{elapsed}] [{label}]" if label else f"[{elapsed}]"
+    print(f"{prefix} {message}", flush=True)
 
 
 def heartbeat(
@@ -112,122 +118,125 @@ async def claude_run(client, config, prompt):
     activity = {"last": started}  # when the stream last delivered anything
     in_flight = {"input": 0, "chars": 0}  # the response currently streaming
     finished = threading.Event()
+    # The heartbeat thread runs in a copy of this task's context so it keeps the run label.
     threading.Thread(
-        target=heartbeat,
-        args=(started, activity, finished, lambda: live_usage(usage, in_flight)),
+        target=contextvars.copy_context().run,
+        args=(heartbeat, started, activity, finished, lambda: live_usage(usage, in_flight)),
         daemon=True,
     ).start()
     status(started, f"run started · {config['model']} · effort {config['effort']}")
     deadline = started + config["wall_clock_min"] * 60
 
-    while True:
-        stop["budget_exhausted"] = budget_exhausted(
-            config, started, tool_calls, usage["output"]
-        )
-        if stop["budget_exhausted"]:
-            break
+    try:
+        while True:
+            stop["budget_exhausted"] = budget_exhausted(
+                config, started, tool_calls, usage["output"]
+            )
+            if stop["budget_exhausted"]:
+                break
 
-        remaining_tokens = config["max_output_tokens"] - usage["output"]
-        request = dict(
-            model=config["model"],
-            max_tokens=min(MAX_TOKENS_PER_RESPONSE, remaining_tokens),
-            thinking={"type": "adaptive", "display": "summarized"},
-            output_config={"effort": config["effort"]},
-            tools=[CODE_EXECUTION_TOOL],
-            messages=messages,
-        )
-        if container_id:
-            request["container"] = container_id
+            remaining_tokens = config["max_output_tokens"] - usage["output"]
+            request = dict(
+                model=config["model"],
+                max_tokens=min(MAX_TOKENS_PER_RESPONSE, remaining_tokens),
+                thinking={"type": "adaptive", "display": "summarized"},
+                output_config={"effort": config["effort"]},
+                tools=[CODE_EXECUTION_TOOL],
+                messages=messages,
+            )
+            if container_id:
+                request["container"] = container_id
 
-        # Blocks are recorded as they finish, so a run cut off mid-response keeps its transcript.
-        blocks = []
-        response = None
-        partial_response = None
-        remaining = max(0, deadline - time.monotonic())
-        # Only the deadline bounds the request; SDK retries would reuse a stale timeout budget.
-        attempt_client = client.with_options(timeout=remaining, max_retries=0)
-        try:
-            # Socket timeouts restart on each read, so this also covers a stream that keeps
-            # sending events past the deadline.
-            async with asyncio.timeout(remaining):
-                async with attempt_client.messages.stream(**request) as stream:
-                    async for event in stream:
-                        activity["last"] = time.monotonic()
-                        if (
-                            event.type == "content_block_start"
-                            and event.content_block.type == "server_tool_use"
-                            and tool_calls >= config["max_tool_calls"]
-                        ):
-                            stop["budget_exhausted"] = "tool_calls"
-                            break
-                        track_in_flight(in_flight, event)
-                        if event.type in {"message_start", "message_delta"}:
-                            partial_response = stream.current_message_snapshot
-                        if event.type == "content_block_stop":
-                            blocks.append(block_record(event.content_block))
-                            if event.content_block.type == "server_tool_use":
-                                tool_calls += 1
-                            note = block_status(event.content_block)
-                            if note:
-                                status(started, note, live_usage(usage, in_flight))
-                    else:
-                        response = await stream.get_final_message()
-        except TimeoutError:
-            stop["budget_exhausted"] = "wall_clock"
-        except anthropic.APIError as error:
-            stop["error"] = f"{type(error).__name__}: {error}"
-        finally:
-            in_flight.update(input=0, chars=0)
+            # Blocks are recorded as they finish, so a run cut off mid-response keeps its transcript.
+            blocks = []
+            response = None
+            partial_response = None
+            remaining = max(0, deadline - time.monotonic())
+            # Only the deadline bounds the request; SDK retries would reuse a stale timeout budget.
+            attempt_client = client.with_options(timeout=remaining, max_retries=0)
+            try:
+                # Socket timeouts restart on each read, so this also covers a stream that keeps
+                # sending events past the deadline.
+                async with asyncio.timeout(remaining):
+                    async with attempt_client.messages.stream(**request) as stream:
+                        async for event in stream:
+                            activity["last"] = time.monotonic()
+                            if (
+                                event.type == "content_block_start"
+                                and event.content_block.type == "server_tool_use"
+                                and tool_calls >= config["max_tool_calls"]
+                            ):
+                                stop["budget_exhausted"] = "tool_calls"
+                                break
+                            track_in_flight(in_flight, event)
+                            if event.type in {"message_start", "message_delta"}:
+                                partial_response = stream.current_message_snapshot
+                            if event.type == "content_block_stop":
+                                blocks.append(block_record(event.content_block))
+                                if event.content_block.type == "server_tool_use":
+                                    tool_calls += 1
+                                note = block_status(event.content_block)
+                                if note:
+                                    status(started, note, live_usage(usage, in_flight))
+                        else:
+                            response = await stream.get_final_message()
+            except TimeoutError:
+                stop["budget_exhausted"] = "wall_clock"
+            # The SDK does not wrap a connection dropped mid-stream.
+            except (anthropic.APIError, httpx2.HTTPError) as error:
+                stop["error"] = f"{type(error).__name__}: {error}"
+            finally:
+                in_flight.update(input=0, chars=0)
 
-        if response is None:
-            # Observed counts are a lower bound without the final response usage.
-            usage["incomplete"] = True
-            if partial_response is not None:
-                served_model = partial_response.model
-                add_usage(usage, partial_response.usage)
-                # Keep text that was still streaming; it can hold a complete answer.
-                blocks += [
-                    block_record(b)
-                    for b in partial_response.content[len(blocks) :]
-                    if b.type == "text" and b.text
-                ]
-            stop["reason"] = "cut off" if stop["budget_exhausted"] else "error"
-            responses.append({"stop_reason": stop["reason"], "blocks": blocks})
-            break
+            if response is None:
+                # Observed counts are a lower bound without the final response usage.
+                usage["incomplete"] = True
+                if partial_response is not None:
+                    served_model = partial_response.model
+                    add_usage(usage, partial_response.usage)
+                    # Keep text that was still streaming; it can hold a complete answer.
+                    blocks += [
+                        block_record(b)
+                        for b in partial_response.content[len(blocks) :]
+                        if b.type == "text" and b.text
+                    ]
+                stop["reason"] = "cut off" if stop["budget_exhausted"] else "error"
+                responses.append({"stop_reason": stop["reason"], "blocks": blocks})
+                break
 
-        served_model = response.model
-        if response.container:
-            container_id = response.container.id
-        add_usage(usage, response.usage)
-        responses.append(
-            {
-                "stop_reason": response.stop_reason,
-                "blocks": [block_record(b) for b in response.content],
-            }
-        )
-        messages.append({"role": "assistant", "content": response.content})
-        stop["reason"] = response.stop_reason
-        status(
-            started,
-            f"response {len(responses)} · {response.stop_reason} · {tool_calls} code runs",
-            usage,
-        )
-
-        if response.stop_reason == "pause_turn":
-            # The server's tool loop hit its iteration limit; resending the history resumes it.
-            continue
-        if response.stop_reason == "max_tokens":
-            # Prefill isn't allowed, so a cut-off turn continues through a user message.
-            messages.append(
+            served_model = response.model
+            if response.container:
+                container_id = response.container.id
+            add_usage(usage, response.usage)
+            responses.append(
                 {
-                    "role": "user",
-                    "content": "You hit the per-response output limit. Continue where you left off.",
+                    "stop_reason": response.stop_reason,
+                    "blocks": [block_record(b) for b in response.content],
                 }
             )
-            continue
-        break  # end_turn, refusal, or anything unexpected
+            messages.append({"role": "assistant", "content": response.content})
+            stop["reason"] = response.stop_reason
+            status(
+                started,
+                f"response {len(responses)} · {response.stop_reason} · {tool_calls} code runs",
+                usage,
+            )
 
-    finished.set()
+            if response.stop_reason == "pause_turn":
+                # The server's tool loop hit its iteration limit; resending the history resumes it.
+                continue
+            if response.stop_reason == "max_tokens":
+                # Prefill isn't allowed, so a cut-off turn continues through a user message.
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "You hit the per-response output limit. Continue where you left off.",
+                    }
+                )
+                continue
+            break  # end_turn, refusal, or anything unexpected
+    finally:
+        finished.set()
     status(
         started,
         f"run ended · {stop['budget_exhausted'] or stop['error'] or stop['reason']}",
@@ -355,8 +364,8 @@ async def openai_run(client, config, prompt):
     displayed_usage = usage
     finished = threading.Event()
     threading.Thread(
-        target=heartbeat,
-        args=(started, activity, finished, lambda: displayed_usage),
+        target=contextvars.copy_context().run,
+        args=(heartbeat, started, activity, finished, lambda: displayed_usage),
         kwargs={"report_active": True},
         daemon=True,
     ).start()
