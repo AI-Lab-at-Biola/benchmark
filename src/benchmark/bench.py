@@ -148,10 +148,8 @@ def main(argv=None):
 
     print(f"{len(configs)} run(s):")
     for i, config in enumerate(configs):
-        overrides = config["overrides"]
-        note = f" · overrides {overrides}" if overrides else ""
         label = colored_label(config, i)
-        print(f"  {config['benchmark']} · {config['provider']} · {label}{note}")
+        print(f"  {config['benchmark']} · {config['provider']} · {label}")
     if args.check:
         return
 

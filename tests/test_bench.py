@@ -154,7 +154,7 @@ class ParallelRunTests(unittest.TestCase):
 
 
 class ColoredLabelTests(unittest.TestCase):
-    CONFIG = {"model": "m", "effort": "max", "repeat": 1, "repeats": 1}
+    CONFIG = {"model": "m", "effort": "max", "repeat": 1, "repeats": 1, "overrides": {}}
 
     def label(self, index, tty=True, env=None):
         with patch.object(bench.sys.stdout, "isatty", return_value=tty), patch.dict(

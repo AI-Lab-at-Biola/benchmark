@@ -101,7 +101,11 @@ class LoadRunsTests(unittest.TestCase):
         self.assertEqual(runs[2]["order"], 7)
         self.assertEqual(
             [run_label(c) for c in runs],
-            ["claude-opus-5-5/max#1", "claude-opus-5-5/max#2", "gpt-6.2-sol/high"],
+            [
+                "claude-opus-5-5/max#1 (wall_clock_min=30, order=8)",
+                "claude-opus-5-5/max#2 (wall_clock_min=30, order=8)",
+                "gpt-6.2-sol/high",
+            ],
         )
 
     def test_every_problem_is_reported_at_once(self):

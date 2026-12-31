@@ -60,7 +60,16 @@ def resolve_settings(benchmark, defaults, overrides):
 
 def run_problems(entry, env):
     """Problems with one [[run]] entry's own fields (not its settings)."""
+    if not isinstance(entry, dict):
+        return ["must be a [[run]] table"]
     problems = [f"missing {key}" for key in REQUIRED_RUN_KEYS if not entry.get(key)]
+    not_strings = [
+        f"{key} must be a string, got {entry[key]!r}"
+        for key in REQUIRED_RUN_KEYS
+        if entry.get(key) and not isinstance(entry[key], str)
+    ]
+    if not_strings:
+        return problems + not_strings
     unknown = sorted(set(entry) - RUN_KEYS)
     if unknown:
         problems.append(f"unknown keys {', '.join(unknown)}")
@@ -113,12 +122,13 @@ def load_runs(path, env):
     runs = []
     for number, entry in enumerate(entries, start=1):
         entry_problems = run_problems(entry, env)
-        if not entry_problems:
-            overrides = entry.get("settings", {})
-            benchmark = BENCHMARKS[entry["benchmark"]]
-            settings, entry_problems = resolve_settings(
-                benchmark, defaults.get(benchmark.NAME, {}), overrides
+        fields = entry if isinstance(entry, dict) else {}
+        name, overrides = fields.get("benchmark"), fields.get("settings", {})
+        if isinstance(name, str) and name in BENCHMARKS and isinstance(overrides, dict):
+            settings, setting_problems = resolve_settings(
+                BENCHMARKS[name], defaults.get(name, {}), overrides
             )
+            entry_problems += setting_problems
         if entry_problems:
             problems += [f"run {number}: {p}" for p in entry_problems]
             continue
@@ -142,8 +152,11 @@ def load_runs(path, env):
 
 
 def run_label(config):
-    """How progress lines name a run: model/effort, plus #n when it repeats."""
+    """How progress lines name a run: model/effort, #n when it repeats, then its overrides."""
     label = f"{config['model']}/{config['effort']}"
     if config["repeats"] > 1:
         label += f"#{config['repeat']}"
+    if config["overrides"]:
+        overrides = ", ".join(f"{k}={v}" for k, v in config["overrides"].items())
+        label += f" ({overrides})"
     return label

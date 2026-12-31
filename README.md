@@ -45,6 +45,7 @@ git clone <repo-url> benchmark && cd benchmark
 git checkout <tag>                        # pin the code for the whole measurement window
 uv sync --locked
 cp .env.example .env && chmod 600 .env    # then add the API keys
+mkdir -p out                              # cron.log goes here
 uv run bench --check
 ```
 
