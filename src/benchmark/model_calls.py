@@ -103,7 +103,8 @@ async def claude_run(client, config, prompt):
     """Drive the conversation until the model finishes or a budget runs out. Returns the run record.
 
     The server runs its code-execution loop inside one response, so like openai_run the wall
-    clock is also enforced while streaming.
+    clock is also enforced while streaming. So is max_tool_calls: the code execution tool has no
+    API-side limit (no max_uses), so the stream is closed when a call past the limit starts.
     """
     messages = [{"role": "user", "content": prompt}]
     usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "thinking": 0}
@@ -158,6 +159,13 @@ async def claude_run(client, config, prompt):
                 async with attempt_client.messages.stream(**request) as stream:
                     async for event in stream:
                         activity["last"] = time.monotonic()
+                        if (
+                            event.type == "content_block_start"
+                            and event.content_block.type == "server_tool_use"
+                            and tool_calls >= config["max_tool_calls"]
+                        ):
+                            stop["budget_exhausted"] = "tool_calls"
+                            break
                         track_in_flight(in_flight, event)
                         if event.type in {"message_start", "message_delta"}:
                             partial_response = stream.current_message_snapshot
@@ -168,7 +176,8 @@ async def claude_run(client, config, prompt):
                             note = block_status(event.content_block)
                             if note:
                                 status(started, note, live_usage(usage, in_flight))
-                    response = await stream.get_final_message()
+                    else:
+                        response = await stream.get_final_message()
         except TimeoutError:
             stop["budget_exhausted"] = "wall_clock"
         except anthropic.APIError as error:
@@ -182,6 +191,12 @@ async def claude_run(client, config, prompt):
             if partial_response is not None:
                 served_model = partial_response.model
                 add_usage(usage, partial_response.usage)
+                # Keep text that was still streaming; it can hold a complete answer.
+                blocks += [
+                    block_record(b)
+                    for b in partial_response.content[len(blocks) :]
+                    if b.type == "text" and b.text
+                ]
             stop["reason"] = "cut off" if stop["budget_exhausted"] else "error"
             responses.append({"stop_reason": stop["reason"], "blocks": blocks})
             break
@@ -387,6 +402,7 @@ async def openai_run(client, config, prompt):
 
             # Items are recorded as they finish, so a run cut off mid-response keeps its transcript.
             blocks = []
+            partial_text = ""  # message text still streaming
             response = None
             response_id = None
             deadline = started + config["wall_clock_min"] * 60
@@ -405,7 +421,10 @@ async def openai_run(client, config, prompt):
                                 **displayed_usage,
                                 "output": usage["output"] + (output_chars + 3) // 4,
                             }
+                        if event.type == "response.output_text.delta":
+                            partial_text += event.delta
                         if event.type == "response.output_item.done":
+                            partial_text = ""
                             blocks += openai_item_records(event.item)
                             if event.item.type == "code_interpreter_call":
                                 tool_calls += 1
@@ -428,6 +447,8 @@ async def openai_run(client, config, prompt):
                     await cancel_openai_response(client, response_id)
 
             if response is None:
+                if partial_text:
+                    blocks.append({"type": "text", "text": partial_text})
                 usage["incomplete"] = True
                 if not stop["error"] and not stop["budget_exhausted"]:
                     stop["budget_exhausted"] = (

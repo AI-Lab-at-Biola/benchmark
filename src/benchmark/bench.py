@@ -70,9 +70,8 @@ def run_dir(started, config):
 
 
 def write_results(config, prompt, run, out, started):
-    """Score a finished run and write run.json and run.md. Returns the result."""
+    """Save a finished run, score it, and write run.json and run.md. Returns the result."""
     benchmark = BENCHMARKS[config["benchmark"]]
-    result = benchmark.score(config, run)
     version = benchmark.prompt_version(config)
     is_openai = config["provider"] == "openai"
     record = {
@@ -81,9 +80,13 @@ def write_results(config, prompt, run, out, started):
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "code_execution_tool": OPENAI_CODE_TOOL if is_openai else CODE_EXECUTION_TOOL,
         "config": config,
-        "result": result,
+        "result": None,
         "run": run,
     }
+    # Saved before scoring, so a scoring crash can't lose the run.
+    (out / "run.json").write_text(json.dumps(record, indent=2, default=str))
+    result = benchmark.score(config, run)
+    record["result"] = result
     (out / "run.json").write_text(json.dumps(record, indent=2, default=str))
     title = (
         f"{config['benchmark'].capitalize()} track: {config['model']}"

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from benchmark import bench
 from benchmark import model_calls
+from benchmark.benchmarks import math
 from test_runs import example_env, load_sample_runs, write_sample_runs
 
 STARTED = datetime(2026, 11, 17, 12, 30, 45).astimezone()
@@ -109,6 +110,36 @@ class ParallelRunTests(unittest.TestCase):
             self.assertFalse(crash_ok)
             self.assertIn("error.txt", crash_line)
             self.assertIn("RuntimeError: boom", (outs[1] / "error.txt").read_text())
+
+    def test_raw_run_survives_scoring_crash(self):
+        config = {**load_sample_runs()[0], "order": 3}
+        run = fake_run([])
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(math, "score", side_effect=RuntimeError("boom")):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    bench.write_results(config, "prompt", run, Path(root), STARTED)
+            record = json.loads((Path(root) / "run.json").read_text())
+        self.assertEqual(record["run"], run)
+        self.assertEqual(record["config"], config)
+        self.assertIsNone(record["result"])
+
+    def test_cut_off_run_reports_recovered_candidate(self):
+        config = {**load_sample_runs()[0], "order": 3, "target": 2}
+        run = fake_run(
+            {"order": 3, "men": MEN, "women": WOMEN, "claimed_stable_matchings": 3}
+        )
+        run["stop"]["reason"] = "cut off"
+        with tempfile.TemporaryDirectory() as root:
+            result = bench.write_results(config, "prompt", run, Path(root), STARTED)
+            record = json.loads((Path(root) / "run.json").read_text())
+            markdown = (Path(root) / "run.md").read_text()
+        self.assertEqual(record["result"], result)
+        self.assertFalse(result["valid"])
+        self.assertIn("| Verified Φ | INVALID: run did not finish", markdown)
+        self.assertIn("| Recovered candidate | verified Φ 3", markdown)
+        line = math.console_line(config, result)
+        self.assertIn("recovered candidate: verified Φ 3", line)
+        self.assertIn("Escalate", line)  # 3 > target 2
 
     def test_status_lines_carry_the_run_label(self):
         out = io.StringIO()
