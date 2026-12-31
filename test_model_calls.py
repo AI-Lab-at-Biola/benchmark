@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+import anthropic
 import httpx2
 import openai
 
@@ -293,6 +294,58 @@ class OpenAIDeadlineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sleep.call_count, 2)
         self.assertEqual(self.now, 3)
 
+    async def test_text_still_streaming_at_deadline_is_kept(self):
+        item_added = {
+            "type": "response.output_item.added",
+            "sequence_number": 1,
+            "output_index": 0,
+            "item": {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "status": "in_progress",
+                "content": [],
+            },
+        }
+        part_added = {
+            "type": "response.content_part.added",
+            "sequence_number": 2,
+            "item_id": "msg_test",
+            "output_index": 0,
+            "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []},
+        }
+        delta = {
+            "type": "response.output_text.delta",
+            "sequence_number": 3,
+            "item_id": "msg_test",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "partial answer",
+            "logprobs": [],
+        }
+        self.actions = [
+            [response_event("response.created", 0), item_added, part_added, delta],
+            self.timeout,
+            self.cancelled_response,
+        ]
+        result = await self.run_model(3)
+        self.assertEqual(result["stop"]["reason"], "cut off")
+        self.assertEqual(
+            result["responses"][0]["blocks"],
+            [{"type": "text", "text": "partial answer"}],
+        )
+
+    async def test_tool_limit_is_sent_to_api(self):
+        self.actions = [
+            [
+                response_event("response.created", 0),
+                response_event("response.completed", 1),
+            ]
+        ]
+        await self.run_model(3)
+        self.assertEqual(json.loads(self.requests[0].content)["max_tool_calls"], 10)
+
     async def test_completed_response_does_not_cancel(self):
         self.actions = [
             [
@@ -464,6 +517,150 @@ class OpenAISyncEntryTests(unittest.TestCase):
             )
         self.assertEqual(result["stop"]["reason"], "completed")
         self.assertTrue(client.is_closed())
+
+
+def claude_events(blocks, *, finished=True):
+    """Stream events for one Claude message; `finished=False` stops inside the last block."""
+    events = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "test-model",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        }
+    ]
+    for index, block in enumerate(blocks):
+        is_text = block["type"] == "text"
+        start = {**block, "text": ""} if is_text else block
+        events.append(
+            {"type": "content_block_start", "index": index, "content_block": start}
+        )
+        if is_text:
+            delta = {"type": "text_delta", "text": block["text"]}
+            events.append(
+                {"type": "content_block_delta", "index": index, "delta": delta}
+            )
+        events.append({"type": "content_block_stop", "index": index})
+    if not finished:
+        return events[:-1]
+    return events + [
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 5},
+        },
+        {"type": "message_stop"},
+    ]
+
+
+def claude_tool_call(number):
+    return [
+        {
+            "type": "server_tool_use",
+            "id": f"srvtoolu_{number}",
+            "name": "bash_code_execution",
+            "input": {"command": f"echo {number}"},
+        },
+        {
+            "type": "bash_code_execution_tool_result",
+            "tool_use_id": f"srvtoolu_{number}",
+            "content": {
+                "type": "bash_code_execution_result",
+                "stdout": str(number),
+                "stderr": "",
+                "return_code": 0,
+                "content": [],
+            },
+        },
+    ]
+
+
+class ClaudeStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def run_model(self, events, *, max_tool_calls=2, hang=False):
+        requests = []
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                for event in events:
+                    yield (
+                        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+                    )
+                if hang:
+                    await asyncio.sleep(30)
+
+        async def handle(request):
+            requests.append(request)
+            return httpx2.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=Stream()
+            )
+
+        async with anthropic.AsyncAnthropic(
+            api_key="test-key",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+        ) as client:
+            with patch("model_calls.threading"), patch("model_calls.status"):
+                result = await model_calls.claude_run(
+                    client,
+                    {
+                        "model": "test-model",
+                        "effort": "high",
+                        "wall_clock_min": (2 if hang else 60) / 60,
+                        "max_tool_calls": max_tool_calls,
+                        "max_output_tokens": 4096,
+                    },
+                    "test",
+                )
+        self.assertEqual(len(requests), 1)
+        return result
+
+    async def test_call_past_limit_cuts_off_run(self):
+        blocks = [
+            {"type": "text", "text": "candidate"},
+            *(block for n in (1, 2, 3) for block in claude_tool_call(n)),
+        ]
+        result = await self.run_model(claude_events(blocks))
+        self.assertEqual(
+            result["stop"],
+            {"reason": "cut off", "budget_exhausted": "tool_calls", "error": None},
+        )
+        self.assertEqual(result["tool_calls"], 2)
+        self.assertEqual(
+            [block["type"] for block in result["responses"][0]["blocks"]],
+            ["text", "tool_call", "tool_output", "tool_call", "tool_output"],
+        )
+
+    async def test_final_answer_after_last_allowed_call_completes(self):
+        blocks = [
+            *claude_tool_call(1),
+            *claude_tool_call(2),
+            {"type": "text", "text": "final answer"},
+        ]
+        result = await self.run_model(claude_events(blocks))
+        self.assertEqual(
+            result["stop"],
+            {"reason": "end_turn", "budget_exhausted": None, "error": None},
+        )
+        self.assertEqual(result["tool_calls"], 2)
+        self.assertEqual(
+            result["responses"][0]["blocks"][-1],
+            {"type": "text", "text": "final answer"},
+        )
+
+    async def test_text_still_streaming_at_deadline_is_kept(self):
+        blocks = [
+            {"type": "text", "text": "finished"},
+            {"type": "text", "text": "partial answer"},
+        ]
+        result = await self.run_model(claude_events(blocks, finished=False), hang=True)
+        self.assertEqual(result["stop"]["budget_exhausted"], "wall_clock")
+        self.assertEqual(result["responses"][0]["blocks"], blocks)
 
 
 if __name__ == "__main__":
