@@ -263,7 +263,11 @@ def score(config, run):
         result["claimed_phi"] = answer.get("claimed_stable_matchings")
     if problems:
         result["invalid_reason"] = "; ".join(problems)
-        result["recovered_candidate"] = recover_candidate(run, config["order"])
+        candidate = recover_candidate(run, config["order"])
+        result["recovered_candidate"] = candidate
+        result["escalate"] = bool(
+            candidate and candidate["verified_phi"] > config["target"]
+        )
         return result
     phi = count_stable_matchings(answer["men"], answer["women"])
     result.update(
