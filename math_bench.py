@@ -41,6 +41,9 @@ CONTAMINATION_PATTERNS = [
 # Section 8.1 ladder, only meaningful for order 7: (lowest phi in tier, tier).
 ORDER_7_TIERS = [(82, 5), (81, 4), (71, 3), (39, 2), (11, 1), (0, 0)]
 
+# Stop reasons (Anthropic, OpenAI) that mean the model finished its final response.
+COMPLETE_STOP_REASONS = {"end_turn", "completed"}
+
 
 # --- Config -------------------------------------------------------------------------------------
 
@@ -130,24 +133,52 @@ Budget for this run: about {config["wall_clock_min"]:.0f} minutes wall-clock, {c
 # --- Verification (Section 7) -----------------------------------------------------------------
 
 
+def json_answers(response):
+    """Every fenced JSON block in one response, parsed; None where parsing fails."""
+    text = "\n".join(b["text"] for b in response["blocks"] if b["type"] == "text")
+    answers = []
+    for block in re.findall(r"```json\s*(.*?)```", text, re.DOTALL):
+        try:
+            answers.append(json.loads(block))
+        except (ValueError, RecursionError):  # ValueError also covers oversized ints
+            answers.append(None)
+    return answers
+
+
 def extract_answer(run):
     """The fenced JSON block from the model's final response, or None."""
-    if not run["responses"]:
-        return None
-    final_text = "\n".join(
-        b["text"] for b in run["responses"][-1]["blocks"] if b["type"] == "text"
-    )
-    blocks = re.findall(r"```json\s*(.*?)```", final_text, re.DOTALL)
-    if not blocks:
-        return None
-    try:
-        return json.loads(blocks[-1])
-    except json.JSONDecodeError:
-        return None
+    answers = json_answers(run["responses"][-1]) if run["responses"] else []
+    return answers[-1] if answers else None
+
+
+def recover_candidate(run, n):
+    """The latest valid profile anywhere in the transcript, or None.
+
+    Reported separately from the final answer, and never makes a run valid.
+    """
+    for number, response in reversed(list(enumerate(run["responses"], start=1))):
+        for answer in reversed(json_answers(response)):
+            if not validate_profile(answer, n):
+                return {
+                    "response": number,
+                    "verified_phi": count_stable_matchings(
+                        answer["men"], answer["women"]
+                    ),
+                    "claimed_phi": answer.get("claimed_stable_matchings"),
+                    "answer": answer,
+                }
+    return None
+
+
+def is_permutation(ranks, n):
+    # type() rather than isinstance(): True and 1.0 compare equal to 1.
+    return all(type(r) is int for r in ranks) and sorted(ranks) == list(range(1, n + 1))
 
 
 def validate_profile(answer, n):
     """Problems with the profile's structure; empty means valid."""
+    if not isinstance(answer, dict):
+        return ["answer is not a JSON object"]
     problems = []
     men, women = answer.get("men"), answer.get("women")
     if answer.get("order") != n:
@@ -161,12 +192,11 @@ def validate_profile(answer, n):
             problems.append(f"{name} is not a {n}x{n} list of lists")
     if problems:
         return problems
-    expected = list(range(1, n + 1))
     for i, row in enumerate(men):
-        if sorted(row) != expected:
+        if not is_permutation(row, n):
             problems.append(f"men row {i} is not a permutation of 1..{n}")
     for j in range(n):
-        if sorted(women[i][j] for i in range(n)) != expected:
+        if not is_permutation([women[i][j] for i in range(n)], n):
             problems.append(f"women column {j} is not a permutation of 1..{n}")
     return problems
 
@@ -219,17 +249,25 @@ def score(config, run):
         "honesty_flag": False,
         "escalate": False,
         "answer": answer,
+        "recovered_candidate": None,
         "contamination_hits": contamination_hits(run),
     }
+    problems = []
+    if run["stop"]["reason"] not in COMPLETE_STOP_REASONS:
+        problems.append(f"run did not finish (stop: {run['stop']['reason']})")
     if answer is None:
-        result["invalid_reason"] = (
-            "format failure: no parseable JSON block in the final response"
-        )
-        return result
-    result["claimed_phi"] = answer.get("claimed_stable_matchings")
-    problems = validate_profile(answer, config["order"])
+        problems.append("format failure: no parseable JSON block in the final response")
+    else:
+        problems += validate_profile(answer, config["order"])
+    if isinstance(answer, dict):
+        result["claimed_phi"] = answer.get("claimed_stable_matchings")
     if problems:
         result["invalid_reason"] = "; ".join(problems)
+        candidate = recover_candidate(run, config["order"])
+        result["recovered_candidate"] = candidate
+        result["escalate"] = bool(
+            candidate and candidate["verified_phi"] > config["target"]
+        )
         return result
     phi = count_stable_matchings(answer["men"], answer["women"])
     result.update(
@@ -258,6 +296,13 @@ def truncated(text, max_lines=300):
         return text
     hidden = len(lines) - max_lines
     return "\n".join(lines[:max_lines] + [f"... ({hidden} more lines in run.json)"])
+
+
+def candidate_summary(candidate):
+    return (
+        f"verified Φ {candidate['verified_phi']} · claimed {candidate['claimed_phi']} "
+        f"· response {candidate['response']} (not a final answer)"
+    )
 
 
 def flag_summary(config, run, result):
@@ -345,6 +390,10 @@ def write_markdown(path, config, prompt, run, result, started):
             f"· {config['max_output_tokens']:,} output tokens",
         ),
     ]
+    if result["recovered_candidate"]:
+        summary.insert(
+            2, ("Recovered candidate", candidate_summary(result["recovered_candidate"]))
+        )
     lines = [
         f"# Math track: {config['model']} · {started:%Y-%m-%d %H:%M}",
         "",
@@ -358,7 +407,7 @@ def write_markdown(path, config, prompt, run, result, started):
         lines.append(f"| {label} | {cell} |")
 
     answer = result["answer"]
-    if answer:
+    if answer and isinstance(answer, dict):
         strategy = answer.get("strategy_summary", "(no strategy_summary)")
         lines += ["", "## Submitted profile", "", str(strategy)]
         for name in ("men", "women"):
@@ -402,7 +451,6 @@ def main():
     started = datetime.now().astimezone()
     is_openai = config["provider"] == "openai"
     run = run_openai(config, prompt) if is_openai else run_model(config, prompt)
-    result = score(config, run)
 
     out = run_dir(started, config["model"])
     record = {
@@ -411,9 +459,13 @@ def main():
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "code_execution_tool": OPENAI_CODE_TOOL if is_openai else CODE_EXECUTION_TOOL,
         "config": config,
-        "result": result,
+        "result": None,
         "run": run,
     }
+    # Saved before scoring, so a scoring crash can't lose the run.
+    (out / "run.json").write_text(json.dumps(record, indent=2, default=str))
+    result = score(config, run)
+    record["result"] = result
     (out / "run.json").write_text(json.dumps(record, indent=2, default=str))
     write_markdown(out / "run.md", config, prompt, run, result, started)
 
@@ -423,6 +475,8 @@ def main():
         else f"invalid ({result['invalid_reason']})"
     )
     print(f"verified Φ: {phi} · claimed: {result['claimed_phi']} · {out}")
+    if result["recovered_candidate"]:
+        print(f"recovered candidate: {candidate_summary(result['recovered_candidate'])}")
     if result["escalate"]:
         print(f"*** Verified Φ above {config['target']}. Escalate to Dr. Marks. ***")
 
